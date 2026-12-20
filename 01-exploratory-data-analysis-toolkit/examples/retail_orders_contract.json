@@ -1,0 +1,53 @@
+{
+  "rules": [
+    {
+      "rule_type": "min_rows",
+      "params": { "min": 10 },
+      "description": "Dataset must contain at least 10 order records."
+    },
+    {
+      "rule_type": "no_duplicate_rows",
+      "description": "Cleaned dataset must not contain exact duplicate rows."
+    },
+    {
+      "rule_type": "not_null",
+      "column": "order_id",
+      "description": "Every record must have an order_id."
+    },
+    {
+      "rule_type": "unique",
+      "column": "order_id",
+      "description": "order_id must be unique after deduplication."
+    },
+    {
+      "rule_type": "regex_match",
+      "column": "order_id",
+      "params": { "pattern": "^ORD-\\d{4}$" },
+      "description": "order_id must follow ORD-XXXX format."
+    },
+    {
+      "rule_type": "allowed_values",
+      "column": "region",
+      "params": { "values": ["North", "South", "East", "West"] },
+      "description": "region must belong to one of the four sales territories."
+    },
+    {
+      "rule_type": "min_value",
+      "column": "unit_price",
+      "params": { "min": 0 },
+      "description": "unit_price cannot be negative."
+    },
+    {
+      "rule_type": "max_value",
+      "column": "discount_pct",
+      "params": { "max": 0.5 },
+      "description": "discount_pct cannot exceed 50%."
+    },
+    {
+      "rule_type": "dtype_is",
+      "column": "order_date",
+      "params": { "dtype": "date" },
+      "description": "order_date must resolve to ISO date type."
+    }
+  ]
+}

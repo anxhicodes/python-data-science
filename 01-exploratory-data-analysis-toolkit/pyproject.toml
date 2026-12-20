@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "eda-toolkit"
+version = "0.1.0"
+description = "Reproducible exploratory data analysis, statistical profiling, data cleaning, quality validation, and SVG/HTML reporting toolkit."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "anxhicodes" }]
+dependencies = []
+
+[project.scripts]
+eda-toolkit = "eda_toolkit.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
