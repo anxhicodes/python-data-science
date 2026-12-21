@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "eda-toolkit"
-version = "0.1.0"
+version = "1.0.0"
 description = "Reproducible exploratory data analysis, statistical profiling, data cleaning, quality validation, and SVG/HTML reporting toolkit."
 readme = "README.md"
 requires-python = ">=3.10"

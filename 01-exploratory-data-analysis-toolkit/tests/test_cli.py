@@ -95,6 +95,89 @@ class TestCLI(unittest.TestCase):
             self.assertTrue(profile_data["quality"]["passed"])
             self.assertEqual(profile_data["cleaning"]["duplicates_removed"], 1)
 
+    def test_groupby_compare_and_report_with_groupby_cli(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            grp_json = tmp / "groupby.json"
+            grp_md = tmp / "groupby.md"
+            g_code, g_out, g_err = self._run_cli(
+                [
+                    "groupby",
+                    "--input",
+                    str(SAMPLE_CSV),
+                    "--by",
+                    "category",
+                    "--metrics",
+                    "quantity,unit_price",
+                    "--json-out",
+                    str(grp_json),
+                    "--md-out",
+                    str(grp_md),
+                ]
+            )
+            self.assertEqual(g_code, 0, g_err)
+            self.assertIn("Grouped by 'category'", g_out)
+            self.assertTrue(grp_json.exists())
+            self.assertTrue(grp_md.exists())
+
+            cleaned_csv = tmp / "cleaned_orders.csv"
+            c_code, _, c_err = self._run_cli(
+                [
+                    "clean",
+                    "--input",
+                    str(SAMPLE_CSV),
+                    "--output",
+                    str(cleaned_csv),
+                    "--impute-numeric",
+                    "median",
+                ]
+            )
+            self.assertEqual(c_code, 0, c_err)
+
+            cmp_json = tmp / "cmp.json"
+            cmp_md = tmp / "cmp.md"
+            cmp_html = tmp / "cmp.html"
+            m_code, m_out, m_err = self._run_cli(
+                [
+                    "compare",
+                    "--baseline",
+                    str(SAMPLE_CSV),
+                    "--candidate",
+                    str(cleaned_csv),
+                    "--json-out",
+                    str(cmp_json),
+                    "--md-out",
+                    str(cmp_md),
+                    "--html-out",
+                    str(cmp_html),
+                ]
+            )
+            self.assertEqual(m_code, 0, m_err)
+            self.assertIn("Comparison: retail_orders_sample.csv -> cleaned_orders.csv", m_out)
+            self.assertTrue(cmp_json.exists())
+            self.assertTrue(cmp_md.exists())
+            self.assertTrue(cmp_html.exists())
+
+            rep_dir = tmp / "rep_grouped"
+            r_code, _, r_err = self._run_cli(
+                [
+                    "report",
+                    "--input",
+                    str(SAMPLE_CSV),
+                    "--output-dir",
+                    str(rep_dir),
+                    "--clean",
+                    "--impute-numeric",
+                    "median",
+                    "--group-by",
+                    "category",
+                ]
+            )
+            self.assertEqual(r_code, 0, r_err)
+            self.assertTrue((rep_dir / "charts" / "group_category_bar.svg").exists())
+            rep_json = json.loads((rep_dir / "profile.json").read_text(encoding="utf-8"))
+            self.assertEqual(rep_json["grouped_aggregations"][0]["group_by"], "category")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -13,7 +13,11 @@ from .models import (
     ColumnType,
     DatasetProfile,
     DatasetTable,
+    GroupBucket,
+    GroupedAggregationReport,
+    GroupNumericMetrics,
     NumericStats,
+    ValidationError,
 )
 
 
@@ -232,4 +236,103 @@ def profile_dataset(table: DatasetTable, *, top_k: int = 10) -> DatasetProfile:
         columns=col_profiles,
         correlation_columns=numeric_cols,
         correlation_matrix=corr_matrix,
+    )
+
+
+def _compute_group_metrics(values: list[Any], bucket_size: int) -> GroupNumericMetrics:
+    """Compute summary aggregations for one numeric column inside a group bucket."""
+    nums = [float(v) for v in values if _is_number(v)]
+    count = len(nums)
+    missing = bucket_size - count
+    if count == 0:
+        return GroupNumericMetrics(
+            count=0,
+            missing=missing,
+            total=None,
+            mean=None,
+            median=None,
+            min_val=None,
+            max_val=None,
+            std_dev=None,
+        )
+    return GroupNumericMetrics(
+        count=count,
+        missing=missing,
+        total=round(sum(nums), 4),
+        mean=round(float(mean(nums)), 4),
+        median=round(float(median(nums)), 4),
+        min_val=round(min(nums), 4),
+        max_val=round(max(nums), 4),
+        std_dev=round(float(stdev(nums)), 4) if count >= 2 else 0.0,
+    )
+
+
+def aggregate_by_group(
+    table: DatasetTable,
+    group_by: str,
+    *,
+    numeric_columns: list[str] | None = None,
+    include_missing: bool = False,
+) -> GroupedAggregationReport:
+    """Aggregate numeric column metrics grouped by values of a target column."""
+    if group_by not in table.inferred_types:
+        raise ValidationError(f"Unknown group-by column: '{group_by}'.")
+
+    if numeric_columns is None:
+        target_metrics = [
+            col for col in table.columns if col != group_by and table.inferred_types[col].is_numeric
+        ]
+    else:
+        target_metrics = []
+        for col in numeric_columns:
+            if col not in table.inferred_types:
+                raise ValidationError(f"Unknown metric column: '{col}'.")
+            if not table.inferred_types[col].is_numeric:
+                raise ValidationError(
+                    f"Metric column '{col}' is '{table.inferred_types[col].value}', expected numeric."
+                )
+            if col not in target_metrics:
+                target_metrics.append(col)
+
+    buckets: dict[str, list[dict[str, Any]]] = {}
+    missing_group_rows = 0
+    for row in table.rows:
+        raw_key = row.get(group_by)
+        if raw_key is None:
+            missing_group_rows += 1
+            if not include_missing:
+                continue
+            key_str = "(missing)"
+        else:
+            key_str = str(raw_key)
+        buckets.setdefault(key_str, []).append(row)
+
+    matched_rows = sum(len(rows) for rows in buckets.values())
+    ordered_keys = sorted(buckets.keys(), key=lambda k: (-len(buckets[k]), k))
+
+    groups: list[GroupBucket] = []
+    for key in ordered_keys:
+        bucket_rows = buckets[key]
+        bucket_size = len(bucket_rows)
+        share_pct = round((bucket_size / matched_rows) * 100, 2) if matched_rows else 0.0
+        metrics_map = {
+            col: _compute_group_metrics([r.get(col) for r in bucket_rows], bucket_size)
+            for col in target_metrics
+        }
+        groups.append(
+            GroupBucket(
+                group_value=key,
+                row_count=bucket_size,
+                share_pct=share_pct,
+                metrics=metrics_map,
+            )
+        )
+
+    return GroupedAggregationReport(
+        group_by=group_by,
+        total_rows=table.row_count,
+        matched_rows=matched_rows,
+        missing_group_rows=missing_group_rows,
+        numeric_columns=target_metrics,
+        groups=groups,
     )

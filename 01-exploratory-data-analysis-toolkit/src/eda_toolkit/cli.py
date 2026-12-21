@@ -9,13 +9,24 @@ import sys
 from typing import Sequence
 
 from .cleaner import clean_table, write_csv
+from .comparator import compare_datasets
 from .loader import load_csv
-from .models import CleaningConfig, DatasetProfile, QualityReport, ValidationError
-from .profiler import profile_dataset
+from .models import (
+    CleaningConfig,
+    DatasetComparisonReport,
+    DatasetProfile,
+    GroupedAggregationReport,
+    QualityReport,
+    ValidationError,
+)
+from .profiler import aggregate_by_group, profile_dataset
 from .quality import load_rules_from_json, validate_table
 from .reporter import (
+    render_comparison_html,
+    render_comparison_markdown,
     render_html_report,
     render_markdown_report,
+    write_comparison_json,
     write_json_report,
 )
 from .visualizer import (
@@ -67,6 +78,53 @@ def _print_quality_report(report: QualityReport) -> None:
             print(f"         Samples: {', '.join(res.sample_failures)}")
 
 
+def _print_grouped_report(report: GroupedAggregationReport) -> None:
+    """Print grouped categorical aggregation metrics to stdout."""
+    print(
+        f"Grouped by '{report.group_by}' "
+        f"(matched={report.matched_rows}/{report.total_rows}, missing_keys={report.missing_group_rows}):"
+    )
+    for bucket in report.groups:
+        parts = [f"{bucket.group_value} (n={bucket.row_count}, {bucket.share_pct:.1f}%)"]
+        for col in report.numeric_columns:
+            m = bucket.metrics[col]
+            parts.append(f"{col}: mean={m.mean}, sum={m.total}")
+        print("  " + " | ".join(parts))
+
+
+def _print_comparison_report(report: DatasetComparisonReport) -> None:
+    """Print multi-dataset comparison summary to stdout."""
+    print(f"Comparison: {report.baseline_name} -> {report.candidate_name}")
+    print(
+        f"Rows: {report.baseline_rows} -> {report.candidate_rows} ({report.row_delta:+d}) | "
+        f"Completeness: {report.baseline_completeness_pct:.2f}% -> "
+        f"{report.candidate_completeness_pct:.2f}% ({report.completeness_delta_pct:+.2f}%)"
+    )
+    if report.schema_changes:
+        changes = ", ".join(f"{c.column}:{c.status}" for c in report.schema_changes)
+        print(f"Schema changes: {changes}")
+    else:
+        print("Schema changes: none")
+    for nc in report.numeric_comparisons:
+        print(
+            f"  [num] {nc.column}: mean {nc.baseline_mean} -> {nc.candidate_mean} "
+            f"(delta={nc.mean_delta})"
+        )
+    for cc in report.categorical_comparisons:
+        print(
+            f"  [cat] {cc.column}: unique {cc.baseline_unique} -> {cc.candidate_unique}, "
+            f"mode {cc.baseline_mode} -> {cc.candidate_mode}"
+        )
+
+
+def _parse_metrics_arg(raw_metrics: str | None) -> list[str] | None:
+    """Split comma-separated numeric column names into a list."""
+    if not raw_metrics:
+        return None
+    cols = [part.strip() for part in raw_metrics.split(",") if part.strip()]
+    return cols or None
+
+
 def _build_cleaning_config(args: argparse.Namespace) -> CleaningConfig:
     """Construct CleaningConfig from parsed CLI flags."""
     return CleaningConfig(
@@ -91,8 +149,29 @@ def build_parser() -> argparse.ArgumentParser:
     p_prof = subparsers.add_parser("profile", help="Compute statistical profile for a CSV dataset.")
     p_prof.add_argument("--input", required=True, help="Path to input CSV file.")
     p_prof.add_argument("--delimiter", default=",", help="CSV delimiter (default: ',').")
+    p_prof.add_argument("--group-by", action="append", default=[], help="Categorical column(s) to aggregate by.")
+    p_prof.add_argument("--metrics", help="Comma-separated numeric columns for grouped aggregation.")
     p_prof.add_argument("--json-out", help="Optional path to write JSON profile.")
     p_prof.add_argument("--md-out", help="Optional path to write Markdown summary.")
+
+    # groupby
+    p_grp = subparsers.add_parser("groupby", help="Compute grouped numeric aggregations by a column.")
+    p_grp.add_argument("--input", required=True, help="Path to input CSV file.")
+    p_grp.add_argument("--by", required=True, help="Column name to group rows by.")
+    p_grp.add_argument("--metrics", help="Comma-separated numeric columns to aggregate.")
+    p_grp.add_argument("--include-missing", action="store_true", help="Include rows with missing group keys.")
+    p_grp.add_argument("--delimiter", default=",", help="CSV delimiter (default: ',').")
+    p_grp.add_argument("--json-out", help="Optional path to write JSON output.")
+    p_grp.add_argument("--md-out", help="Optional path to write Markdown output.")
+
+    # compare
+    p_cmp = subparsers.add_parser("compare", help="Compare baseline and candidate CSV datasets.")
+    p_cmp.add_argument("--baseline", required=True, help="Path to baseline CSV dataset.")
+    p_cmp.add_argument("--candidate", required=True, help="Path to candidate CSV dataset.")
+    p_cmp.add_argument("--delimiter", default=",", help="CSV delimiter (default: ',').")
+    p_cmp.add_argument("--json-out", help="Optional path to write JSON comparison report.")
+    p_cmp.add_argument("--md-out", help="Optional path to write Markdown comparison report.")
+    p_cmp.add_argument("--html-out", help="Optional path to write HTML comparison report.")
 
     # clean
     p_clean = subparsers.add_parser("clean", help="Clean a CSV dataset and write output CSV.")
@@ -134,6 +213,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_rep.add_argument("--output-dir", required=True, help="Directory to write generated report artifacts.")
     p_rep.add_argument("--delimiter", default=",", help="CSV delimiter (default: ',').")
     p_rep.add_argument("--rules", help="Optional JSON data-quality contract path.")
+    p_rep.add_argument("--group-by", action="append", default=[], help="Categorical column(s) to aggregate by.")
+    p_rep.add_argument("--metrics", help="Comma-separated numeric columns for grouped aggregation.")
     p_rep.add_argument("--clean", action="store_true", help="Apply deterministic cleaning before profiling.")
     p_rep.add_argument("--no-trim", action="store_true", help="Disable whitespace trimming when --clean is set.")
     p_rep.add_argument("--keep-duplicates", action="store_true", help="Keep duplicate rows when --clean is set.")
@@ -151,19 +232,80 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
+        if args.command == "compare":
+            baseline_table = load_csv(args.baseline, delimiter=args.delimiter)
+            candidate_table = load_csv(args.candidate, delimiter=args.delimiter)
+            cmp_report = compare_datasets(baseline_table, candidate_table)
+            _print_comparison_report(cmp_report)
+            if args.json_out:
+                write_comparison_json(args.json_out, cmp_report)
+                print(f"Wrote JSON comparison to {args.json_out}")
+            if args.md_out:
+                md_path = Path(args.md_out)
+                md_path.parent.mkdir(parents=True, exist_ok=True)
+                md_path.write_text(render_comparison_markdown(cmp_report), encoding="utf-8")
+                print(f"Wrote Markdown comparison to {md_path}")
+            if args.html_out:
+                html_path = Path(args.html_out)
+                html_path.parent.mkdir(parents=True, exist_ok=True)
+                html_path.write_text(render_comparison_html(cmp_report), encoding="utf-8")
+                print(f"Wrote HTML comparison to {html_path}")
+            return 0
+
         table = load_csv(args.input, delimiter=args.delimiter)
 
         if args.command == "profile":
             profile = profile_dataset(table)
+            metric_cols = _parse_metrics_arg(args.metrics)
+            grouped_reports = [
+                aggregate_by_group(table, col, numeric_columns=metric_cols)
+                for col in args.group_by
+            ]
             _print_profile_summary(profile)
+            for grp in grouped_reports:
+                print()
+                _print_grouped_report(grp)
             if args.json_out:
-                write_json_report(args.json_out, profile)
+                write_json_report(
+                    args.json_out,
+                    profile,
+                    grouped_reports=grouped_reports or None,
+                )
                 print(f"Wrote JSON profile to {args.json_out}")
             if args.md_out:
                 md_path = Path(args.md_out)
                 md_path.parent.mkdir(parents=True, exist_ok=True)
-                md_path.write_text(render_markdown_report(profile), encoding="utf-8")
+                md_path.write_text(
+                    render_markdown_report(
+                        profile,
+                        grouped_reports=grouped_reports or None,
+                    ),
+                    encoding="utf-8",
+                )
                 print(f"Wrote Markdown report to {md_path}")
+            return 0
+
+        if args.command == "groupby":
+            profile = profile_dataset(table)
+            metric_cols = _parse_metrics_arg(args.metrics)
+            grp = aggregate_by_group(
+                table,
+                args.by,
+                numeric_columns=metric_cols,
+                include_missing=args.include_missing,
+            )
+            _print_grouped_report(grp)
+            if args.json_out:
+                write_json_report(args.json_out, profile, grouped_reports=[grp])
+                print(f"Wrote JSON grouped report to {args.json_out}")
+            if args.md_out:
+                md_path = Path(args.md_out)
+                md_path.parent.mkdir(parents=True, exist_ok=True)
+                md_path.write_text(
+                    render_markdown_report(profile, grouped_reports=[grp]),
+                    encoding="utf-8",
+                )
+                print(f"Wrote Markdown grouped report to {md_path}")
             return 0
 
         if args.command == "clean":
@@ -199,6 +341,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 write_csv(working_table, out_dir / "cleaned_data.csv")
 
             profile = profile_dataset(working_table)
+            metric_cols = _parse_metrics_arg(args.metrics)
+            grouped_reports = [
+                aggregate_by_group(working_table, col, numeric_columns=metric_cols)
+                for col in args.group_by
+            ]
             quality_report = None
             if args.rules:
                 rules = load_rules_from_json(args.rules)
@@ -209,12 +356,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                 profile,
                 cleaning_report=cleaning_report,
                 quality_report=quality_report,
+                grouped_reports=grouped_reports or None,
             )
             (out_dir / "summary.md").write_text(
                 render_markdown_report(
                     profile,
                     cleaning_report=cleaning_report,
                     quality_report=quality_report,
+                    grouped_reports=grouped_reports or None,
                 ),
                 encoding="utf-8",
             )
@@ -224,6 +373,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     profile,
                     cleaning_report=cleaning_report,
                     quality_report=quality_report,
+                    grouped_reports=grouped_reports or None,
                 ),
                 encoding="utf-8",
             )
@@ -254,7 +404,18 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
                 (charts_dir / "correlation_heatmap.svg").write_text(heatmap, encoding="utf-8")
 
+            for grp in grouped_reports:
+                grp_slug = _safe_filename(grp.group_by)
+                grp_svg = render_bar_chart_svg(
+                    f"Group Distribution: {grp.group_by}",
+                    [(b.group_value, b.row_count) for b in grp.groups],
+                )
+                (charts_dir / f"group_{grp_slug}_bar.svg").write_text(grp_svg, encoding="utf-8")
+
             _print_profile_summary(profile)
+            for grp in grouped_reports:
+                print()
+                _print_grouped_report(grp)
             if quality_report is not None:
                 print()
                 _print_quality_report(quality_report)

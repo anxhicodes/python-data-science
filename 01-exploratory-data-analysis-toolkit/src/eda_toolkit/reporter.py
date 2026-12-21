@@ -10,8 +10,10 @@ from typing import Any
 
 from .models import (
     CleaningReport,
+    DatasetComparisonReport,
     DatasetProfile,
     DatasetTable,
+    GroupedAggregationReport,
     QualityReport,
 )
 from .visualizer import (
@@ -26,8 +28,9 @@ def profile_to_dict(
     *,
     cleaning_report: CleaningReport | None = None,
     quality_report: QualityReport | None = None,
+    grouped_reports: list[GroupedAggregationReport] | None = None,
 ) -> dict[str, Any]:
-    """Convert EDA profile and optional cleaning/quality reports into JSON-ready dict."""
+    """Convert EDA profile and optional cleaning/quality/grouped reports into JSON-ready dict."""
     payload: dict[str, Any] = {"profile": asdict(profile)}
     for col in payload["profile"]["columns"]:
         col["dtype"] = col["dtype"].value if hasattr(col["dtype"], "value") else str(col["dtype"])
@@ -35,6 +38,8 @@ def profile_to_dict(
         payload["cleaning"] = asdict(cleaning_report)
     if quality_report is not None:
         payload["quality"] = asdict(quality_report)
+    if grouped_reports:
+        payload["grouped_aggregations"] = [asdict(g) for g in grouped_reports]
     return payload
 
 
@@ -44,6 +49,7 @@ def write_json_report(
     *,
     cleaning_report: CleaningReport | None = None,
     quality_report: QualityReport | None = None,
+    grouped_reports: list[GroupedAggregationReport] | None = None,
 ) -> Path:
     """Serialize profile and reports to formatted JSON."""
     target = Path(output_path)
@@ -52,9 +58,47 @@ def write_json_report(
         profile,
         cleaning_report=cleaning_report,
         quality_report=quality_report,
+        grouped_reports=grouped_reports,
     )
     target.write_text(json.dumps(data, indent=2), encoding="utf-8")
     return target
+
+
+def _render_grouped_markdown(grouped_reports: list[GroupedAggregationReport]) -> list[str]:
+    """Render Markdown tables for grouped categorical aggregations."""
+    lines: list[str] = []
+    for report in grouped_reports:
+        lines.extend(
+            [
+                "",
+                f"## Grouped Aggregation — `{report.group_by}`",
+                "",
+                f"- **Matched Rows**: {report.matched_rows}/{report.total_rows} "
+                f"(missing group keys: {report.missing_group_rows})",
+                "",
+            ]
+        )
+        headers = ["Group", "Rows", "Share (%)"] + [
+            f"{col} (mean / sum)" for col in report.numeric_columns
+        ]
+        aligns = [":---", "---:", "---:"] + ["---:" for _ in report.numeric_columns]
+        lines.append("| " + " | ".join(headers) + " |")
+        lines.append("| " + " | ".join(aligns) + " |")
+        for bucket in report.groups:
+            metric_cells = []
+            for col in report.numeric_columns:
+                m = bucket.metrics[col]
+                metric_cells.append(
+                    f"{m.mean} / {m.total}" if m.mean is not None else "n/a"
+                )
+            row_cells = [
+                f"`{bucket.group_value}`",
+                str(bucket.row_count),
+                f"{bucket.share_pct:.2f}%",
+                *metric_cells,
+            ]
+            lines.append("| " + " | ".join(row_cells) + " |")
+    return lines
 
 
 def render_markdown_report(
@@ -62,6 +106,7 @@ def render_markdown_report(
     *,
     cleaning_report: CleaningReport | None = None,
     quality_report: QualityReport | None = None,
+    grouped_reports: list[GroupedAggregationReport] | None = None,
 ) -> str:
     """Render a structured Markdown summary of dataset profiling and checks."""
     lines: list[str] = [
@@ -122,6 +167,9 @@ def render_markdown_report(
                 f"{c.unique} | {mode_info} |"
             )
 
+    if grouped_reports:
+        lines.extend(_render_grouped_markdown(grouped_reports))
+
     if quality_report is not None:
         status_label = "PASSED" if quality_report.passed else "FAILED"
         lines.extend(
@@ -148,6 +196,7 @@ def render_html_report(
     *,
     cleaning_report: CleaningReport | None = None,
     quality_report: QualityReport | None = None,
+    grouped_reports: list[GroupedAggregationReport] | None = None,
 ) -> str:
     """Render a self-contained HTML5 EDA dashboard with embedded SVG charts."""
     title = html.escape(profile.source_name or "Dataset")
@@ -175,6 +224,14 @@ def render_html_report(
             profile.correlation_matrix,
         )
         chart_blocks.append(f'<div class="card wide">{heatmap_svg}</div>')
+
+    if grouped_reports:
+        for grp in grouped_reports:
+            grp_svg = render_bar_chart_svg(
+                f"Group Distribution: {grp.group_by}",
+                [(b.group_value, b.row_count) for b in grp.groups],
+            )
+            chart_blocks.append(f'<div class="card">{grp_svg}</div>')
 
     col_rows_html: list[str] = []
     for col_prof in profile.columns:
@@ -214,6 +271,42 @@ def render_html_report(
             f"Imputed cells: <strong>{cleaning_report.cells_imputed}</strong></p>"
             f"<ul>{action_items}</ul></section>"
         )
+
+    grouped_html = ""
+    if grouped_reports:
+        g_sections: list[str] = []
+        for grp in grouped_reports:
+            metric_ths = "".join(
+                f"<th>{html.escape(col)} (mean / sum)</th>" for col in grp.numeric_columns
+            )
+            g_rows: list[str] = []
+            for bucket in grp.groups:
+                m_tds = "".join(
+                    "<td>"
+                    + (
+                        f"{bucket.metrics[col].mean} / {bucket.metrics[col].total}"
+                        if bucket.metrics[col].mean is not None
+                        else "n/a"
+                    )
+                    + "</td>"
+                    for col in grp.numeric_columns
+                )
+                g_rows.append(
+                    "<tr>"
+                    f"<td><code>{html.escape(bucket.group_value)}</code></td>"
+                    f"<td>{bucket.row_count}</td>"
+                    f"<td>{bucket.share_pct:.2f}%</td>"
+                    f"{m_tds}</tr>"
+                )
+            g_sections.append(
+                "<section class=\"panel\">"
+                f"<h2>Grouped Aggregation &mdash; <code>{html.escape(grp.group_by)}</code></h2>"
+                f"<p>Matched rows: <strong>{grp.matched_rows}/{grp.total_rows}</strong> | "
+                f"Missing group keys: <strong>{grp.missing_group_rows}</strong></p>"
+                f"<table><thead><tr><th>Group</th><th>Rows</th><th>Share</th>{metric_ths}</tr></thead>"
+                f"<tbody>{''.join(g_rows)}</tbody></table></section>"
+            )
+        grouped_html = "".join(g_sections)
 
     quality_html = ""
     if quality_report is not None:
@@ -278,11 +371,169 @@ def render_html_report(
         <tbody>{''.join(col_rows_html)}</tbody>
       </table>
     </section>
+    {grouped_html}
     {quality_html}
     <section class="panel">
       <h2>Visualizations</h2>
       <div class="charts">{''.join(chart_blocks)}</div>
     </section>
+  </div>
+</body>
+</html>
+"""
+
+
+def comparison_to_dict(report: DatasetComparisonReport) -> dict[str, Any]:
+    """Convert a DatasetComparisonReport into a JSON-serializable dictionary."""
+    return {"comparison": asdict(report)}
+
+
+def write_comparison_json(output_path: Path | str, report: DatasetComparisonReport) -> Path:
+    """Serialize a DatasetComparisonReport to formatted JSON."""
+    target = Path(output_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(comparison_to_dict(report), indent=2), encoding="utf-8")
+    return target
+
+
+def render_comparison_markdown(report: DatasetComparisonReport) -> str:
+    """Render a Markdown summary comparing baseline and candidate datasets."""
+    row_pct = f"{report.row_pct_change:+.2f}%" if report.row_pct_change is not None else "n/a"
+    lines: list[str] = [
+        f"# Dataset Comparison Report — `{report.baseline_name}` vs `{report.candidate_name}`",
+        "",
+        "## Overview Deltas",
+        "",
+        f"- **Rows**: {report.baseline_rows} -> {report.candidate_rows} ({report.row_delta:+d}, {row_pct})",
+        f"- **Columns**: {report.baseline_columns} -> {report.candidate_columns}",
+        f"- **Completeness**: {report.baseline_completeness_pct:.2f}% -> "
+        f"{report.candidate_completeness_pct:.2f}% ({report.completeness_delta_pct:+.2f}%)",
+        f"- **Duplicate Rows**: {report.baseline_duplicates} -> {report.candidate_duplicates}",
+        "",
+        "## Schema Changes",
+        "",
+    ]
+
+    if not report.schema_changes:
+        lines.append("No schema differences detected.")
+    else:
+        lines.extend(
+            [
+                "| Column | Change | Baseline Type | Candidate Type |",
+                "| :--- | :--- | :--- | :--- |",
+            ]
+        )
+        for ch in report.schema_changes:
+            lines.append(
+                f"| `{ch.column}` | {ch.status} | {ch.baseline_type or '-'} | {ch.candidate_type or '-'} |"
+            )
+
+    if report.numeric_comparisons:
+        lines.extend(
+            [
+                "",
+                "## Numeric Distribution Shifts",
+                "",
+                "| Column | Base Mean | Cand Mean | Mean Delta | Base Median | Cand Median | Missing Delta |",
+                "| :--- | ---: | ---: | ---: | ---: | ---: | ---: |",
+            ]
+        )
+        for nc in report.numeric_comparisons:
+            delta_str = f"{nc.mean_delta:+.4f}" if nc.mean_delta is not None else "n/a"
+            if nc.mean_pct_change is not None:
+                delta_str += f" ({nc.mean_pct_change:+.2f}%)"
+            lines.append(
+                f"| `{nc.column}` | {nc.baseline_mean} | {nc.candidate_mean} | {delta_str} | "
+                f"{nc.baseline_median} | {nc.candidate_median} | {nc.missing_pct_delta:+.2f}% |"
+            )
+
+    if report.categorical_comparisons:
+        lines.extend(
+            [
+                "",
+                "## Categorical Distribution Shifts",
+                "",
+                "| Column | Base Unique | Cand Unique | Mode Shift | New Values | Dropped Values |",
+                "| :--- | ---: | ---: | :--- | :--- | :--- |",
+            ]
+        )
+        for cc in report.categorical_comparisons:
+            mode_shift = (
+                f"{cc.baseline_mode} -> {cc.candidate_mode}"
+                if cc.mode_changed
+                else f"{cc.candidate_mode} (unchanged)"
+            )
+            new_vals = ", ".join(cc.new_categories) if cc.new_categories else "-"
+            drop_vals = ", ".join(cc.dropped_categories) if cc.dropped_categories else "-"
+            lines.append(
+                f"| `{cc.column}` | {cc.baseline_unique} | {cc.candidate_unique} | "
+                f"{mode_shift} | {new_vals} | {drop_vals} |"
+            )
+
+    lines.append("")
+    return "\n".join(lines)
+
+
+def render_comparison_html(report: DatasetComparisonReport) -> str:
+    """Render a self-contained HTML5 comparison dashboard."""
+    base_name = html.escape(report.baseline_name)
+    cand_name = html.escape(report.candidate_name)
+    row_pct = f" ({report.row_pct_change:+.2f}%)" if report.row_pct_change is not None else ""
+
+    schema_rows = "".join(
+        f"<tr><td><code>{html.escape(ch.column)}</code></td><td>{html.escape(ch.status)}</td>"
+        f"<td>{html.escape(ch.baseline_type or '-')}</td><td>{html.escape(ch.candidate_type or '-')}</td></tr>"
+        for ch in report.schema_changes
+    ) or '<tr><td colspan="4">No schema changes detected.</td></tr>'
+
+    num_rows = "".join(
+        f"<tr><td><code>{html.escape(nc.column)}</code></td>"
+        f"<td>{nc.baseline_mean}</td><td>{nc.candidate_mean}</td>"
+        f"<td>{nc.mean_delta}</td><td>{nc.baseline_median}</td><td>{nc.candidate_median}</td>"
+        f"<td>{nc.missing_pct_delta:+.2f}%</td></tr>"
+        for nc in report.numeric_comparisons
+    ) or '<tr><td colspan="7">No shared numeric columns.</td></tr>'
+
+    cat_rows = "".join(
+        f"<tr><td><code>{html.escape(cc.column)}</code></td>"
+        f"<td>{cc.baseline_unique} &rarr; {cc.candidate_unique}</td>"
+        f"<td>{html.escape(str(cc.baseline_mode))} &rarr; {html.escape(str(cc.candidate_mode))}</td>"
+        f"<td>{html.escape(', '.join(cc.new_categories) or '-')}</td>"
+        f"<td>{html.escape(', '.join(cc.dropped_categories) or '-')}</td></tr>"
+        for cc in report.categorical_comparisons
+    ) or '<tr><td colspan="5">No shared categorical columns.</td></tr>'
+
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Dataset Comparison — {base_name} vs {cand_name}</title>
+  <style>
+    body {{ font-family: system-ui, -apple-system, sans-serif; margin: 0; padding: 24px; background: #f1f5f9; color: #0f172a; }}
+    .container {{ max-width: 1180px; margin: 0 auto; }}
+    .kpis {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; margin-bottom: 20px; }}
+    .kpi {{ background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 14px 16px; }}
+    .kpi .label {{ font-size: 12px; color: #64748b; text-transform: uppercase; }}
+    .kpi .value {{ font-size: 20px; font-weight: 700; margin-top: 4px; }}
+    .panel {{ background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 18px; margin-bottom: 20px; overflow-x: auto; }}
+    table {{ width: 100%; border-collapse: collapse; font-size: 14px; }}
+    th, td {{ text-align: left; padding: 8px 10px; border-bottom: 1px solid #e2e8f0; }}
+    th {{ background: #f8fafc; color: #334155; }}
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>Dataset Comparison &mdash; {base_name} vs {cand_name}</h1>
+    <div class="kpis">
+      <div class="kpi"><div class="label">Rows</div><div class="value">{report.baseline_rows} &rarr; {report.candidate_rows} ({report.row_delta:+d}{row_pct})</div></div>
+      <div class="kpi"><div class="label">Columns</div><div class="value">{report.baseline_columns} &rarr; {report.candidate_columns}</div></div>
+      <div class="kpi"><div class="label">Completeness</div><div class="value">{report.baseline_completeness_pct:.2f}% &rarr; {report.candidate_completeness_pct:.2f}% ({report.completeness_delta_pct:+.2f}%)</div></div>
+      <div class="kpi"><div class="label">Duplicates</div><div class="value">{report.baseline_duplicates} &rarr; {report.candidate_duplicates}</div></div>
+    </div>
+    <section class="panel"><h2>Schema Changes</h2><table><thead><tr><th>Column</th><th>Status</th><th>Baseline</th><th>Candidate</th></tr></thead><tbody>{schema_rows}</tbody></table></section>
+    <section class="panel"><h2>Numeric Distribution Shifts</h2><table><thead><tr><th>Column</th><th>Base Mean</th><th>Cand Mean</th><th>Delta</th><th>Base Median</th><th>Cand Median</th><th>Missing Delta</th></tr></thead><tbody>{num_rows}</tbody></table></section>
+    <section class="panel"><h2>Categorical Distribution Shifts</h2><table><thead><tr><th>Column</th><th>Unique</th><th>Mode</th><th>New Values</th><th>Dropped Values</th></tr></thead><tbody>{cat_rows}</tbody></table></section>
   </div>
 </body>
 </html>

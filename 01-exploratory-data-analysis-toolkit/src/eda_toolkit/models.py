@@ -203,3 +203,110 @@ class QualityReport:
     failed_checks: int
     passed: bool
     results: list[QualityCheckResult]
+
+
+@dataclass(frozen=True)
+class GroupNumericMetrics:
+    """Aggregated numeric metrics for a single group bucket."""
+
+    count: int
+    missing: int
+    total: float | None
+    mean: float | None
+    median: float | None
+    min_val: float | None
+    max_val: float | None
+    std_dev: float | None
+
+
+@dataclass(frozen=True)
+class GroupBucket:
+    """Single categorical group with row share and per-column numeric metrics."""
+
+    group_value: str
+    row_count: int
+    share_pct: float
+    metrics: dict[str, GroupNumericMetrics]
+
+
+@dataclass(frozen=True)
+class GroupedAggregationReport:
+    """Grouped numeric aggregations segmented by a categorical column."""
+
+    group_by: str
+    total_rows: int
+    matched_rows: int
+    missing_group_rows: int
+    numeric_columns: list[str]
+    groups: list[GroupBucket]
+
+
+@dataclass(frozen=True)
+class SchemaChange:
+    """Column-level schema difference between baseline and candidate datasets."""
+
+    column: str
+    status: str
+    baseline_type: str | None = None
+    candidate_type: str | None = None
+
+
+@dataclass(frozen=True)
+class NumericComparison:
+    """Statistical delta summary for a shared numeric column."""
+
+    column: str
+    baseline_count: int
+    candidate_count: int
+    baseline_mean: float | None
+    candidate_mean: float | None
+    mean_delta: float | None
+    mean_pct_change: float | None
+    baseline_median: float | None
+    candidate_median: float | None
+    median_delta: float | None
+    baseline_std_dev: float | None
+    candidate_std_dev: float | None
+    baseline_missing_pct: float
+    candidate_missing_pct: float
+    missing_pct_delta: float
+
+
+@dataclass(frozen=True)
+class CategoricalComparison:
+    """Distribution delta summary for a shared non-numeric column."""
+
+    column: str
+    baseline_unique: int
+    candidate_unique: int
+    baseline_mode: str | None
+    candidate_mode: str | None
+    mode_changed: bool
+    baseline_missing_pct: float
+    candidate_missing_pct: float
+    missing_pct_delta: float
+    new_categories: list[str] = field(default_factory=list)
+    dropped_categories: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class DatasetComparisonReport:
+    """Multi-dataset comparison across schema, completeness, and distributions."""
+
+    baseline_name: str
+    candidate_name: str
+    baseline_rows: int
+    candidate_rows: int
+    row_delta: int
+    row_pct_change: float | None
+    baseline_columns: int
+    candidate_columns: int
+    baseline_completeness_pct: float
+    candidate_completeness_pct: float
+    completeness_delta_pct: float
+    baseline_duplicates: int
+    candidate_duplicates: int
+    schema_changes: list[SchemaChange]
+    shared_columns: list[str]
+    numeric_comparisons: list[NumericComparison]
+    categorical_comparisons: list[CategoricalComparison]

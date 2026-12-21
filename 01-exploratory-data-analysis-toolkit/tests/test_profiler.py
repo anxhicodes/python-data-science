@@ -5,7 +5,8 @@ import tempfile
 import unittest
 
 from eda_toolkit.loader import load_csv
-from eda_toolkit.profiler import profile_dataset
+from eda_toolkit.models import ValidationError
+from eda_toolkit.profiler import aggregate_by_group, profile_dataset
 
 
 class TestProfiler(unittest.TestCase):
@@ -49,6 +50,45 @@ class TestProfiler(unittest.TestCase):
             self.assertEqual(profile.correlation_columns, ["x", "y"])
             self.assertEqual(profile.correlation_matrix[0][0], 1.0)
             self.assertEqual(profile.correlation_matrix[0][1], 1.0)
+
+    def test_aggregate_by_group_and_validation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            csv_path = Path(tmpdir) / "grouped.csv"
+            csv_path.write_text(
+                "region,category,revenue,units\n"
+                "North,Tech,100.0,2\n"
+                "North,Tech,200.0,4\n"
+                "South,Home,50.0,1\n"
+                ",Home,25.0,1\n",
+                encoding="utf-8",
+            )
+            table = load_csv(csv_path)
+
+            report = aggregate_by_group(table, "region")
+            self.assertEqual(report.total_rows, 4)
+            self.assertEqual(report.matched_rows, 3)
+            self.assertEqual(report.missing_group_rows, 1)
+            self.assertEqual(report.numeric_columns, ["revenue", "units"])
+            self.assertEqual([g.group_value for g in report.groups], ["North", "South"])
+
+            north = report.groups[0]
+            self.assertEqual(north.row_count, 2)
+            self.assertEqual(north.share_pct, 66.67)
+            self.assertEqual(north.metrics["revenue"].total, 300.0)
+            self.assertEqual(north.metrics["revenue"].mean, 150.0)
+            self.assertEqual(north.metrics["units"].total, 6.0)
+
+            with_missing = aggregate_by_group(
+                table, "region", numeric_columns=["revenue"], include_missing=True
+            )
+            self.assertEqual(with_missing.matched_rows, 4)
+            self.assertEqual(with_missing.numeric_columns, ["revenue"])
+            self.assertIn("(missing)", [g.group_value for g in with_missing.groups])
+
+            with self.assertRaises(ValidationError):
+                aggregate_by_group(table, "missing_col")
+            with self.assertRaises(ValidationError):
+                aggregate_by_group(table, "region", numeric_columns=["category"])
 
 
 if __name__ == "__main__":

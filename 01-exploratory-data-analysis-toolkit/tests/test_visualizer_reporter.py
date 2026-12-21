@@ -7,7 +7,7 @@ import unittest
 import xml.etree.ElementTree as ET
 
 from eda_toolkit.loader import load_csv
-from eda_toolkit.profiler import profile_dataset
+from eda_toolkit.profiler import aggregate_by_group, profile_dataset
 from eda_toolkit.reporter import (
     render_html_report,
     render_markdown_report,
@@ -39,20 +39,24 @@ class TestVisualizerAndReporter(unittest.TestCase):
             )
             table = load_csv(csv_path)
             profile = profile_dataset(table)
+            grouped = [aggregate_by_group(table, "cat")]
 
             json_out = Path(tmpdir) / "profile.json"
-            write_json_report(json_out, profile)
+            write_json_report(json_out, profile, grouped_reports=grouped)
             parsed = json.loads(json_out.read_text(encoding="utf-8"))
             self.assertEqual(parsed["profile"]["row_count"], 3)
+            self.assertEqual(len(parsed["grouped_aggregations"]), 1)
 
-            md = render_markdown_report(profile)
+            md = render_markdown_report(profile, grouped_reports=grouped)
             self.assertIn("# Exploratory Data Analysis Report", md)
             self.assertIn("`val_a`", md)
+            self.assertIn("## Grouped Aggregation — `cat`", md)
 
-            html_doc = render_html_report(table, profile)
+            html_doc = render_html_report(table, profile, grouped_reports=grouped)
             self.assertIn("<!DOCTYPE html>", html_doc)
             self.assertIn("<svg", html_doc)
             self.assertIn("Pearson Correlation Matrix", html_doc)
+            self.assertIn("Grouped Aggregation", html_doc)
 
 
 if __name__ == "__main__":
