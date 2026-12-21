@@ -6,7 +6,7 @@ A curated collection of reproducible data science, statistical profiling, explor
 
 | # | Project | Level | Stack | Status |
 | :--- | :--- | :--- | :--- | :--- |
-| 01 | [`01-exploratory-data-analysis-toolkit`](./01-exploratory-data-analysis-toolkit) | Level 1 — Beginner | Python 3.13, Statistics, SVG/HTML, `unittest` | Complete (v1.0) |
+| 01 | [`01-exploratory-data-analysis-toolkit`](./01-exploratory-data-analysis-toolkit) | Level 1 — Beginner | Python 3.13, Statistics, SVG/HTML, `unittest` | Complete (v1.0 + CI) |
 
 ## Repository Conventions
 
